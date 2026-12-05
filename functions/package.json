@@ -1,0 +1,23 @@
+{
+  "name": "brew-and-frost-functions",
+  "version": "1.0.0",
+  "description": "Firebase Cloud Functions for Brew & Frost POS staff authentication, scrypt PIN verification, rate limiting, and server-side Admin authorization.",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "lint": "tsc --noEmit",
+    "serve": "npm run build && firebase emulators:start --only functions",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.2",
+    "firebase-functions": "^6.1.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  },
+  "private": true
+}

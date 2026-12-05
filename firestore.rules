@@ -1,0 +1,720 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isStaffSession() {
+      return isSignedIn()
+        && 'role' in request.auth.token
+        && 'cafeUid' in request.auth.token
+        && 'staffId' in request.auth.token
+        && request.auth.token.role in ['admin', 'cashier']
+        && isValidId(request.auth.token.cafeUid)
+        && isValidId(request.auth.token.staffId);
+    }
+
+    function isVerifiedGoogleOwner() {
+      return isSignedIn()
+        && !('role' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
+    function isCafeMember(ownerUid) {
+      return (isStaffSession() && request.auth.token.cafeUid == ownerUid)
+        || (isVerifiedGoogleOwner() && request.auth.uid == ownerUid);
+    }
+
+    function isCafeAdmin(ownerUid) {
+      return (isStaffSession() && request.auth.token.role == 'admin' && request.auth.token.cafeUid == ownerUid)
+        || (isVerifiedGoogleOwner() && request.auth.uid == ownerUid);
+    }
+
+    function isCafeCashier(ownerUid) {
+      return isStaffSession()
+        && request.auth.token.role == 'cashier'
+        && request.auth.token.cafeUid == ownerUid;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerDoc(data) {
+      return isCafeMember(data.ownerUid);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidBoundedList(val, maxLen) {
+      return val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map);
+    }
+
+    function isCreateTimestampsValid(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function isUpdateImmutableBase(newData, oldData) {
+      return newData.ownerUid == oldData.ownerUid
+        && newData.createdAt == oldData.createdAt
+        && newData.updatedAt == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidOwnerAccount(data) {
+      return data.keys().hasAll(['ownerUid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.email, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffProfile(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'role', 'pinHash', 'pinMigrated', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.name, 1, 80)
+        && data.role in ['admin', 'cashier']
+        && (!('pinHash' in data) || isValidString(data.pinHash, 16, 128))
+        && (!('pinMigrated' in data) || data.pinMigrated is bool)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCafeSettings(data) {
+      return data.keys().hasAll(['ownerUid', 'cafeName', 'tagline', 'address', 'phone', 'taxRate', 'currency', 'loyaltyPointsPerDollar', 'loyaltyRedeemPoints', 'loyaltyRedeemValue', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'cafeName', 'tagline', 'address', 'phone', 'taxRate', 'currency',
+          'loyaltyPointsPerDollar', 'loyaltyRedeemPoints', 'loyaltyRedeemValue', 'seeded',
+          'logoUrl', 'receiptLogoSize', 'receiptHeader', 'receiptFooter', 'receiptFontSize', 'receiptPaperWidth',
+          'showLogo', 'showAddress', 'showCashier', 'showCustomer', 'showModifiers', 'showLoyalty', 'showFooter',
+          'customCategories',
+          'taxEnabled', 'taxLabel', 'taxInclusive', 'serviceChargeRate', 'serviceChargeLabel', 'taxRegistrationNo',
+          'loyaltyEnabled', 'loyaltyEarnUnit', 'loyaltyAllowMultipleRedeem', 'loyaltyMaxRedeemPercent',
+          'loyaltyWelcomeBonus', 'loyaltySilverThreshold', 'loyaltyGoldThreshold', 'loyaltyRewardLabel',
+          'autoPrintReceipt',
+          'strictRawInventory', 'modifierIngredientMap',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && isValidString(data.cafeName, 1, 80)
+        && isValidString(data.tagline, 0, 120)
+        && isValidString(data.address, 0, 200)
+        && isValidString(data.phone, 0, 40)
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 50
+        && isValidString(data.currency, 1, 8)
+        && data.loyaltyPointsPerDollar is number && data.loyaltyPointsPerDollar >= 0 && data.loyaltyPointsPerDollar <= 1000
+        && data.loyaltyRedeemPoints is number && data.loyaltyRedeemPoints >= 1 && data.loyaltyRedeemPoints <= 100000
+        && data.loyaltyRedeemValue is number && data.loyaltyRedeemValue >= 0 && data.loyaltyRedeemValue <= 100000
+        && data.seeded is bool
+        && (!('logoUrl' in data) || isValidString(data.logoUrl, 0, 350000))
+        && (!('receiptLogoSize' in data) || data.receiptLogoSize in ['sm', 'md', 'lg'])
+        && (!('receiptHeader' in data) || isValidString(data.receiptHeader, 0, 200))
+        && (!('receiptFooter' in data) || isValidString(data.receiptFooter, 0, 250))
+        && (!('receiptFontSize' in data) || data.receiptFontSize in ['compact', 'standard', 'large'])
+        && (!('receiptPaperWidth' in data) || data.receiptPaperWidth in ['80mm', '58mm'])
+        && (!('showLogo' in data) || data.showLogo is bool)
+        && (!('showAddress' in data) || data.showAddress is bool)
+        && (!('showCashier' in data) || data.showCashier is bool)
+        && (!('showCustomer' in data) || data.showCustomer is bool)
+        && (!('showModifiers' in data) || data.showModifiers is bool)
+        && (!('showLoyalty' in data) || data.showLoyalty is bool)
+        && (!('showFooter' in data) || data.showFooter is bool)
+        && (!('customCategories' in data) || (data.customCategories is list && data.customCategories.size() <= 40 && (data.customCategories.size() == 0 || (data.customCategories[0] is string && data.customCategories[0].size() >= 1 && data.customCategories[0].size() <= 50))))
+        && (!('taxEnabled' in data) || data.taxEnabled is bool)
+        && (!('taxLabel' in data) || isValidString(data.taxLabel, 1, 40))
+        && (!('taxInclusive' in data) || data.taxInclusive is bool)
+        && (!('serviceChargeRate' in data) || (data.serviceChargeRate is number && data.serviceChargeRate >= 0 && data.serviceChargeRate <= 50))
+        && (!('serviceChargeLabel' in data) || isValidString(data.serviceChargeLabel, 1, 40))
+        && (!('taxRegistrationNo' in data) || isValidString(data.taxRegistrationNo, 0, 60))
+        && (!('loyaltyEnabled' in data) || data.loyaltyEnabled is bool)
+        && (!('loyaltyEarnUnit' in data) || (data.loyaltyEarnUnit is number && data.loyaltyEarnUnit >= 1 && data.loyaltyEarnUnit <= 100000))
+        && (!('loyaltyAllowMultipleRedeem' in data) || data.loyaltyAllowMultipleRedeem is bool)
+        && (!('loyaltyMaxRedeemPercent' in data) || (data.loyaltyMaxRedeemPercent is number && data.loyaltyMaxRedeemPercent >= 1 && data.loyaltyMaxRedeemPercent <= 100))
+        && (!('loyaltyWelcomeBonus' in data) || (data.loyaltyWelcomeBonus is number && data.loyaltyWelcomeBonus >= 0 && data.loyaltyWelcomeBonus <= 10000))
+        && (!('loyaltySilverThreshold' in data) || (data.loyaltySilverThreshold is number && data.loyaltySilverThreshold >= 1 && data.loyaltySilverThreshold <= 1000000))
+        && (!('loyaltyGoldThreshold' in data) || (data.loyaltyGoldThreshold is number && data.loyaltyGoldThreshold >= 1 && data.loyaltyGoldThreshold <= 1000000))
+        && (!('loyaltyRewardLabel' in data) || isValidString(data.loyaltyRewardLabel, 1, 60))
+        && (!('autoPrintReceipt' in data) || data.autoPrintReceipt is bool)
+        && (!('strictRawInventory' in data) || data.strictRawInventory is bool)
+        && (!('modifierIngredientMap' in data) || (data.modifierIngredientMap is map && data.modifierIngredientMap.size() <= 30))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCounter(data) {
+      return data.keys().hasAll(['ownerUid', 'invoiceSeq', 'loyaltySeq', 'purchaseSeq', 'returnSeq', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'invoiceSeq', 'loyaltySeq', 'purchaseSeq', 'returnSeq', 'tokenDateKey', 'tokenSeq', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && data.invoiceSeq is number && data.invoiceSeq >= 0
+        && data.loyaltySeq is number && data.loyaltySeq >= 0
+        && data.purchaseSeq is number && data.purchaseSeq >= 0
+        && data.returnSeq is number && data.returnSeq >= 0
+        && (!('tokenDateKey' in data) || isValidDateKey(data.tokenDateKey))
+        && (!('tokenSeq' in data) || (data.tokenSeq is number && data.tokenSeq >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['ownerUid', 'sku', 'name', 'category', 'sellingPrice', 'costPrice', 'stockQty', 'parLevel', 'unit', 'customizable', 'available', 'imageUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'sku', 'name', 'category', 'sellingPrice', 'costPrice', 'stockQty', 'parLevel', 'unit', 'customizable', 'available', 'imageUrl', 'variantType', 'secondaryPrice', 'recipe', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.sku, 1, 40)
+        && isValidString(data.name, 1, 100)
+        && isValidString(data.category, 1, 50)
+        && data.sellingPrice is number && data.sellingPrice >= 0 && data.sellingPrice <= 100000
+        && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 100000
+        && data.stockQty is number && data.stockQty >= 0 && data.stockQty <= 1000000
+        && data.parLevel is number && data.parLevel >= 0 && data.parLevel <= 1000000
+        && isValidString(data.unit, 1, 20)
+        && data.customizable is bool
+        && data.available is bool
+        && isValidString(data.imageUrl, 0, 350000)
+        && (!('variantType' in data) || data.variantType in ['none', 'hot_iced', 'regular_large'])
+        && (!('secondaryPrice' in data) || (data.secondaryPrice is number && data.secondaryPrice >= 0 && data.secondaryPrice <= 100000))
+        && (!('recipe' in data) || isValidBoundedList(data.recipe, 25))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHeldOrder(data) {
+      return data.keys().hasAll(['ownerUid', 'label', 'createdAtText', 'serviceType', 'customerId', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'label', 'createdAtText', 'createdBy', 'serviceType', 'customerId', 'items', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.label, 1, 80)
+        && isValidString(data.createdAtText, 1, 40)
+        && (!('createdBy' in data) || isValidString(data.createdBy, 0, 80))
+        && data.serviceType in ['dine-in', 'take-away']
+        && isValidString(data.customerId, 0, 128)
+        && isValidBoundedList(data.items, 50)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActiveCart(data) {
+      return data.keys().hasAll(['ownerUid', 'staffId', 'serviceType', 'selectedCustomerId', 'selectedOfferId', 'appliedCouponId', 'items', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'staffId', 'serviceType', 'selectedCustomerId', 'selectedOfferId', 'appliedCouponId', 'items', 'updatedAtMs', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.staffId, 1, 128)
+        && data.serviceType in ['dine-in', 'take-away']
+        && isValidString(data.selectedCustomerId, 0, 128)
+        && isValidString(data.selectedOfferId, 0, 128)
+        && isValidString(data.appliedCouponId, 0, 128)
+        && isValidBoundedList(data.items, 50)
+        && data.updatedAtMs is number && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll(['ownerUid', 'invoiceNumber', 'dateKey', 'timeText', 'cashierName', 'serviceType', 'tableId', 'tableName', 'customerId', 'customerName', 'customerSerial', 'items', 'offerId', 'offerName', 'couponCode', 'loyaltyPointsRedeemed', 'loyaltyPointsEarned', 'subtotal', 'discountTotal', 'taxTotal', 'tipTotal', 'grandTotal', 'paidAmount', 'dueAmount', 'changeDue', 'paymentMethod', 'payments', 'baristaStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'invoiceNumber', 'tokenNumber', 'shiftId', 'dateKey', 'timeText', 'cashierName', 'serviceType', 'tableId', 'tableName', 'customerId', 'customerName', 'customerSerial', 'items', 'offerId', 'offerName', 'couponCode', 'loyaltyPointsRedeemed', 'loyaltyPointsEarned', 'subtotal', 'discountTotal', 'taxTotal', 'tipTotal', 'grandTotal', 'paidAmount', 'dueAmount', 'changeDue', 'paymentMethod', 'payments', 'baristaStatus', 'status', 'taxLabel', 'taxInclusive', 'serviceChargeTotal', 'serviceChargeLabel', 'voidReason', 'voidedBy', 'voidAuthorizedBy', 'voidedAtText', 'idempotencyKey', 'provisionalNumber', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.invoiceNumber, 1, 40)
+        && (!('tokenNumber' in data) || (data.tokenNumber is number && data.tokenNumber >= 0 && data.tokenNumber <= 99999))
+        && (!('shiftId' in data) || isValidString(data.shiftId, 0, 128))
+        && isValidDateKey(data.dateKey)
+        && isValidString(data.timeText, 1, 24)
+        && isValidString(data.cashierName, 1, 80)
+        && data.serviceType in ['dine-in', 'take-away']
+        && isValidString(data.tableId, 0, 128)
+        && isValidString(data.tableName, 0, 40)
+        && isValidString(data.customerId, 0, 128)
+        && isValidString(data.customerName, 0, 80)
+        && isValidString(data.customerSerial, 0, 40)
+        && isValidBoundedList(data.items, 50)
+        && isValidString(data.offerId, 0, 128)
+        && isValidString(data.offerName, 0, 80)
+        && isValidString(data.couponCode, 0, 40)
+        && data.loyaltyPointsRedeemed is number && data.loyaltyPointsRedeemed >= 0
+        && data.loyaltyPointsEarned is number && data.loyaltyPointsEarned >= 0
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discountTotal is number && data.discountTotal >= 0
+        && data.taxTotal is number && data.taxTotal >= 0
+        && data.tipTotal is number && data.tipTotal >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && data.paidAmount is number && data.paidAmount >= 0
+        && data.dueAmount is number && data.dueAmount >= 0
+        && data.changeDue is number && data.changeDue >= 0
+        && data.paymentMethod in ['cash', 'bkash', 'nagad', 'card', 'qr', 'split', 'credit']
+        && isValidBoundedList(data.payments, 5)
+        && data.baristaStatus in ['queued', 'preparing', 'ready', 'served']
+        && data.status in ['completed', 'partial_return', 'returned', 'voided']
+        && (!('taxLabel' in data) || isValidString(data.taxLabel, 0, 40))
+        && (!('taxInclusive' in data) || data.taxInclusive is bool)
+        && (!('serviceChargeTotal' in data) || (data.serviceChargeTotal is number && data.serviceChargeTotal >= 0))
+        && (!('serviceChargeLabel' in data) || isValidString(data.serviceChargeLabel, 0, 40))
+        && (!('voidReason' in data) || isValidString(data.voidReason, 0, 200))
+        && (!('voidedBy' in data) || isValidString(data.voidedBy, 0, 80))
+        && (!('voidAuthorizedBy' in data) || isValidString(data.voidAuthorizedBy, 0, 80))
+        && (!('voidedAtText' in data) || isValidString(data.voidedAtText, 0, 40))
+        && (!('idempotencyKey' in data) || isValidString(data.idempotencyKey, 0, 80))
+        && (!('provisionalNumber' in data) || isValidString(data.provisionalNumber, 0, 40))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductReturn(data) {
+      return data.keys().hasAll(['ownerUid', 'returnNumber', 'invoiceId', 'invoiceNumber', 'dateKey', 'processedBy', 'customerId', 'customerName', 'reason', 'refundMethod', 'totalRefund', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'returnNumber', 'invoiceId', 'invoiceNumber', 'shiftId', 'dateKey', 'processedBy', 'customerId', 'customerName', 'reason', 'refundMethod', 'totalRefund', 'items', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.returnNumber, 1, 40)
+        && isValidId(data.invoiceId)
+        && isValidString(data.invoiceNumber, 1, 40)
+        && (!('shiftId' in data) || isValidString(data.shiftId, 0, 128))
+        && isValidDateKey(data.dateKey)
+        && isValidString(data.processedBy, 1, 80)
+        && isValidString(data.customerId, 0, 128)
+        && isValidString(data.customerName, 0, 80)
+        && isValidString(data.reason, 1, 200)
+        && data.refundMethod in ['cash', 'bkash', 'nagad', 'card', 'ledger_credit']
+        && data.totalRefund is number && data.totalRefund >= 0
+        && isValidBoundedList(data.items, 50)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'contactPerson', 'phone', 'email', 'notes', 'balancePayable', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'contactPerson', 'phone', 'email', 'notes', 'balancePayable', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.name, 1, 100)
+        && isValidString(data.contactPerson, 0, 80)
+        && isValidString(data.phone, 0, 40)
+        && isValidString(data.email, 0, 120)
+        && isValidString(data.notes, 0, 250)
+        && data.balancePayable is number
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return data.keys().hasAll(['ownerUid', 'purchaseNumber', 'supplierId', 'supplierName', 'dateKey', 'totalAmount', 'paidAmount', 'dueAmount', 'paymentMethod', 'notes', 'items', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'purchaseNumber', 'supplierId', 'supplierName', 'dateKey', 'totalAmount', 'paidAmount', 'dueAmount', 'paymentMethod', 'notes', 'items', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.purchaseNumber, 1, 40)
+        && isValidId(data.supplierId)
+        && isValidString(data.supplierName, 1, 100)
+        && isValidDateKey(data.dateKey)
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.paidAmount is number && data.paidAmount >= 0
+        && data.dueAmount is number && data.dueAmount >= 0
+        && data.paymentMethod in ['cash', 'bank_card', 'credit']
+        && isValidString(data.notes, 0, 250)
+        && isValidBoundedList(data.items, 50)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['ownerUid', 'dateKey', 'category', 'title', 'amount', 'paymentMethod', 'recordedBy', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'shiftId', 'dateKey', 'category', 'title', 'amount', 'paymentMethod', 'recordedBy', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && (!('shiftId' in data) || isValidString(data.shiftId, 0, 128))
+        && isValidDateKey(data.dateKey)
+        && data.category in ['Supplies & Milk', 'Utilities', 'Rent', 'Wages', 'Maintenance', 'Marketing', 'Misc']
+        && isValidString(data.title, 1, 120)
+        && data.amount is number && data.amount > 0
+        && data.paymentMethod in ['cash_drawer', 'bank_card']
+        && isValidString(data.recordedBy, 1, 80)
+        && isValidString(data.notes, 0, 250)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLoyaltyCustomer(data) {
+      return data.keys().hasAll(['ownerUid', 'serialNumber', 'name', 'phone', 'email', 'points', 'lifetimeSpend', 'visits', 'balanceDue', 'joinedDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'serialNumber', 'name', 'phone', 'email', 'points', 'lifetimeSpend', 'visits', 'balanceDue', 'joinedDate', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.serialNumber, 11, 32) && data.serialNumber.matches('^BF-LOY-[0-9]{4,}$')
+        && isValidString(data.name, 1, 100)
+        && isValidString(data.phone, 0, 40)
+        && isValidString(data.email, 0, 120)
+        && data.points is number && data.points >= 0
+        && data.lifetimeSpend is number && data.lifetimeSpend >= 0
+        && data.visits is number && data.visits >= 0
+        && data.balanceDue is number
+        && isValidString(data.joinedDate, 1, 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupon(data) {
+      return data.keys().hasAll(['ownerUid', 'code', 'discountType', 'value', 'minOrder', 'expiryDate', 'maxUses', 'usedCount', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'code', 'discountType', 'value', 'minOrder', 'expiryDate', 'maxUses', 'usedCount', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.code, 2, 32)
+        && data.discountType in ['percent', 'fixed']
+        && data.value is number && data.value > 0
+        && data.minOrder is number && data.minOrder >= 0
+        && isValidString(data.expiryDate, 0, 20)
+        && data.maxUses is number && data.maxUses >= 1
+        && data.usedCount is number && data.usedCount >= 0
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDiscountOffer(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'discountType', 'value', 'categoryScope', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'discountType', 'value', 'categoryScope', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.name, 1, 80)
+        && data.discountType in ['percent', 'fixed']
+        && data.value is number && data.value > 0
+        && isValidString(data.categoryScope, 1, 50)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerEntry(data) {
+      return data.keys().hasAll(['ownerUid', 'partyType', 'partyId', 'partyName', 'dateKey', 'entryType', 'referenceNo', 'debit', 'credit', 'paymentMethod', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'partyType', 'partyId', 'partyName', 'dateKey', 'entryType', 'referenceNo', 'debit', 'credit', 'paymentMethod', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && data.partyType in ['customer', 'supplier']
+        && isValidId(data.partyId)
+        && isValidString(data.partyName, 1, 100)
+        && isValidDateKey(data.dateKey)
+        && data.entryType in ['invoice', 'purchase', 'payment', 'return_credit']
+        && isValidString(data.referenceNo, 1, 40)
+        && data.debit is number && data.debit >= 0
+        && data.credit is number && data.credit >= 0
+        && isValidString(data.paymentMethod, 0, 32)
+        && isValidString(data.notes, 0, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShift(data) {
+      return data.keys().hasAll(['ownerUid', 'dateKey', 'staffName', 'openingFloat', 'cashEvents', 'expectedCash', 'countedCash', 'variance', 'status', 'openedAtText', 'closedAtText', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'dateKey', 'staffId', 'staffName', 'openingFloat', 'cashEvents', 'expectedCash', 'countedCash', 'variance', 'status', 'openedAtText', 'closedAtText',
+          'closedBy', 'orderCount', 'voidedCount', 'grossSales', 'discountTotal', 'refundsTotal', 'netSales', 'cashSales', 'bkashSales', 'nagadSales', 'cardSales', 'creditSales',
+          'txVersion', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && isValidDateKey(data.dateKey)
+        && (!('staffId' in data) || isValidString(data.staffId, 0, 128))
+        && isValidString(data.staffName, 1, 80)
+        && data.openingFloat is number && data.openingFloat >= 0
+        && isValidBoundedList(data.cashEvents, 50)
+        && data.expectedCash is number
+        && data.countedCash is number
+        && data.variance is number
+        && data.status in ['open', 'closed']
+        && isValidString(data.openedAtText, 1, 40)
+        && isValidString(data.closedAtText, 0, 40)
+        && (!('closedBy' in data) || isValidString(data.closedBy, 0, 80))
+        && (!('orderCount' in data) || (data.orderCount is number && data.orderCount >= 0))
+        && (!('voidedCount' in data) || (data.voidedCount is number && data.voidedCount >= 0))
+        && (!('grossSales' in data) || (data.grossSales is number && data.grossSales >= 0))
+        && (!('discountTotal' in data) || (data.discountTotal is number && data.discountTotal >= 0))
+        && (!('refundsTotal' in data) || (data.refundsTotal is number && data.refundsTotal >= 0))
+        && (!('netSales' in data) || (data.netSales is number && data.netSales >= 0))
+        && (!('cashSales' in data) || (data.cashSales is number && data.cashSales >= 0))
+        && (!('bkashSales' in data) || (data.bkashSales is number && data.bkashSales >= 0))
+        && (!('nagadSales' in data) || (data.nagadSales is number && data.nagadSales >= 0))
+        && (!('cardSales' in data) || (data.cardSales is number && data.cardSales >= 0))
+        && (!('creditSales' in data) || (data.creditSales is number && data.creditSales >= 0))
+        && (!('txVersion' in data) || (data.txVersion is number && data.txVersion >= 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryItem(data) {
+      return data.keys().hasAll(['ownerUid', 'name', 'category', 'unit', 'currentQty', 'minLevel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'name', 'category', 'unit', 'currentQty', 'minLevel', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidString(data.name, 1, 100)
+        && isValidString(data.category, 1, 50)
+        && isValidString(data.unit, 1, 24)
+        && data.currentQty is number && data.currentQty >= 0 && data.currentQty <= 1000000
+        && data.minLevel is number && data.minLevel >= 0 && data.minLevel <= 1000000
+        && (!('notes' in data) || isValidString(data.notes, 0, 200))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryLog(data) {
+      return data.keys().hasAll(['ownerUid', 'itemId', 'itemName', 'category', 'unit', 'action', 'changeQty', 'previousQty', 'newQty', 'dateKey', 'timeText', 'updatedBy', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'itemId', 'itemName', 'category', 'unit', 'action', 'changeQty', 'previousQty', 'newQty', 'dateKey', 'timeText', 'updatedBy', 'referenceNo', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerUid)
+        && isValidId(data.itemId)
+        && isValidString(data.itemName, 1, 100)
+        && isValidString(data.category, 1, 50)
+        && isValidString(data.unit, 1, 24)
+        && data.action in ['add', 'use', 'set', 'sale', 'return_restock']
+        && data.changeQty is number && data.changeQty >= 0 && data.changeQty <= 1000000
+        && data.previousQty is number && data.previousQty >= 0 && data.previousQty <= 1000000
+        && data.newQty is number && data.newQty >= 0 && data.newQty <= 1000000
+        && isValidDateKey(data.dateKey)
+        && isValidString(data.timeText, 1, 24)
+        && isValidString(data.updatedBy, 1, 80)
+        && (!('referenceNo' in data) || isValidString(data.referenceNo, 0, 40))
+        && isValidString(data.notes, 0, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules (Strict Tenant Isolation + Role-Based Custom Claims)
+    // -------------------------------------------------------------------------
+
+    // Data-driven owner registration created during cafe setup (no cross-tenant email backdoor)
+    match /owners/{ownerUid} {
+      allow get: if isValidId(ownerUid) && isVerifiedGoogleOwner() && request.auth.uid == ownerUid;
+      allow list: if isVerifiedGoogleOwner() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(ownerUid) && isVerifiedGoogleOwner() && request.auth.uid == ownerUid
+        && isValidOwnerAccount(incoming()) && incoming().ownerUid == request.auth.uid && isCreateTimestampsValid(incoming());
+      allow update, delete: if false;
+    }
+
+    // Server-only salted scrypt PIN hashes & lockout counters (Cloud Functions Admin SDK only)
+    match /staff_secrets/{profileId} {
+      allow read, write: if false;
+    }
+
+    // Staff directory readable by cafe members; all writes strictly via Cloud Functions
+    match /staff_profiles/{profileId} {
+      allow get: if isValidId(profileId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create, update, delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(settingId) && isValidCafeSettings(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(settingId) && isValidCafeSettings(incoming()) && isUpdateImmutableBase(incoming(), existing()) && (
+        (isCafeAdmin(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly([
+          'cafeName', 'tagline', 'address', 'phone', 'taxRate', 'currency',
+          'loyaltyPointsPerDollar', 'loyaltyRedeemPoints', 'loyaltyRedeemValue', 'seeded',
+          'logoUrl', 'receiptLogoSize', 'receiptHeader', 'receiptFooter', 'receiptFontSize', 'receiptPaperWidth',
+          'showLogo', 'showAddress', 'showCashier', 'showCustomer', 'showModifiers', 'showLoyalty', 'showFooter',
+          'customCategories',
+          'taxEnabled', 'taxLabel', 'taxInclusive', 'serviceChargeRate', 'serviceChargeLabel', 'taxRegistrationNo',
+          'loyaltyEnabled', 'loyaltyEarnUnit', 'loyaltyAllowMultipleRedeem', 'loyaltyMaxRedeemPercent',
+          'loyaltyWelcomeBonus', 'loyaltySilverThreshold', 'loyaltyGoldThreshold', 'loyaltyRewardLabel',
+          'autoPrintReceipt',
+          'strictRawInventory', 'modifierIngredientMap',
+          'updatedAt'
+        ])) ||
+        (isCafeCashier(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['customCategories', 'updatedAt']))
+      );
+      allow delete: if false;
+    }
+
+    match /counters/{counterId} {
+      allow get: if isValidId(counterId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(counterId) && isValidCounter(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(counterId) && isValidCounter(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeMember(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['invoiceSeq', 'loyaltySeq', 'purchaseSeq', 'returnSeq', 'tokenDateKey', 'tokenSeq', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(productId) && isValidProduct(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(productId) && isValidProduct(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeMember(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['sku', 'name', 'category', 'sellingPrice', 'costPrice', 'stockQty', 'parLevel', 'unit', 'customizable', 'available', 'imageUrl', 'variantType', 'secondaryPrice', 'recipe', 'updatedAt']);
+      allow delete: if isValidId(productId) && isCafeMember(existing().ownerUid);
+    }
+
+    match /held_orders/{heldOrderId} {
+      allow get: if isValidId(heldOrderId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(heldOrderId) && isValidHeldOrder(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(heldOrderId) && isValidHeldOrder(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeMember(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'serviceType', 'customerId', 'items', 'updatedAt']);
+      allow delete: if isValidId(heldOrderId) && isCafeMember(existing().ownerUid);
+    }
+
+    match /active_carts/{cartId} {
+      allow get: if isValidId(cartId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(cartId) && isValidActiveCart(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(cartId) && isValidActiveCart(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeMember(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['serviceType', 'selectedCustomerId', 'selectedOfferId', 'appliedCouponId', 'items', 'updatedAtMs', 'updatedAt']);
+      allow delete: if isValidId(cartId) && isCafeMember(existing().ownerUid);
+    }
+
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(invoiceId) && isValidInvoice(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming()) && incoming().status == 'completed';
+      allow update: if isValidId(invoiceId) && isValidInvoice(incoming()) && isUpdateImmutableBase(incoming(), existing())
+        && incoming().invoiceNumber == existing().invoiceNumber
+        && incoming().dateKey == existing().dateKey
+        && (
+          (isCafeAdmin(existing().ownerUid) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['baristaStatus', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['items', 'status', 'dueAmount', 'paidAmount', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dueAmount', 'paidAmount', 'voidReason', 'voidedBy', 'voidAuthorizedBy', 'voidedAtText', 'updatedAt'])
+          )) ||
+          (isCafeCashier(existing().ownerUid) && existing().status != 'returned' && existing().status != 'voided' && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['baristaStatus', 'updatedAt']) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['items', 'status', 'dueAmount', 'paidAmount', 'updatedAt']) && incoming().status in ['completed', 'partial_return', 'returned'])
+          ))
+        );
+      allow delete: if isValidId(invoiceId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /product_returns/{returnId} {
+      allow get: if isValidId(returnId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(returnId) && isValidProductReturn(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming())
+        && get(/databases/$(database)/documents/invoices/$(incoming().invoiceId)).data.ownerUid == incoming().ownerUid;
+      allow update: if false;
+      allow delete: if isValidId(returnId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isCafeAdmin(existing().ownerUid);
+      allow list: if isCafeAdmin(existing().ownerUid);
+      allow create: if isValidId(supplierId) && isValidSupplier(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(supplierId) && isValidSupplier(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeAdmin(existing().ownerUid) && (
+        incoming().diff(existing()).affectedKeys().hasOnly(['balancePayable', 'updatedAt']) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'contactPerson', 'phone', 'email', 'notes', 'balancePayable', 'updatedAt'])
+      );
+      allow delete: if isValidId(supplierId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && isCafeAdmin(existing().ownerUid);
+      allow list: if isCafeAdmin(existing().ownerUid);
+      allow create: if isValidId(purchaseId) && isValidPurchase(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming())
+        && get(/databases/$(database)/documents/suppliers/$(incoming().supplierId)).data.ownerUid == incoming().ownerUid;
+      allow update: if isValidId(purchaseId) && isValidPurchase(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeAdmin(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['paidAmount', 'dueAmount', 'notes', 'updatedAt']);
+      allow delete: if isValidId(purchaseId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(expenseId) && isValidExpense(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(expenseId) && isValidExpense(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeAdmin(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['dateKey', 'category', 'title', 'amount', 'paymentMethod', 'notes', 'updatedAt']);
+      allow delete: if isValidId(expenseId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /loyalty_customers/{customerId} {
+      allow get: if isValidId(customerId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(customerId) && isValidLoyaltyCustomer(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(customerId) && isValidLoyaltyCustomer(incoming()) && isUpdateImmutableBase(incoming(), existing())
+        && incoming().serialNumber == existing().serialNumber
+        && (
+          (isCafeAdmin(existing().ownerUid) && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['points', 'lifetimeSpend', 'visits', 'balanceDue', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'email', 'points', 'balanceDue', 'updatedAt'])
+          )) ||
+          (isCafeCashier(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['points', 'lifetimeSpend', 'visits', 'balanceDue', 'updatedAt']))
+        );
+      allow delete: if isValidId(customerId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /coupons/{couponId} {
+      allow get: if isValidId(couponId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(couponId) && isValidCoupon(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(couponId) && isValidCoupon(incoming()) && isUpdateImmutableBase(incoming(), existing()) && (
+        (isCafeAdmin(existing().ownerUid) && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['code', 'discountType', 'value', 'minOrder', 'expiryDate', 'maxUses', 'usedCount', 'active', 'updatedAt'])
+        )) ||
+        (isCafeCashier(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']) && incoming().usedCount == existing().usedCount + 1)
+      );
+      allow delete: if isValidId(couponId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /discount_offers/{offerId} {
+      allow get: if isValidId(offerId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(offerId) && isValidDiscountOffer(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(offerId) && isValidDiscountOffer(incoming()) && isUpdateImmutableBase(incoming(), existing()) && isCafeAdmin(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'discountType', 'value', 'categoryScope', 'active', 'updatedAt']);
+      allow delete: if isValidId(offerId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /ledger_entries/{entryId} {
+      allow get: if isValidId(entryId) && isCafeAdmin(existing().ownerUid);
+      allow list: if isCafeAdmin(existing().ownerUid);
+      allow create: if isValidId(entryId) && isValidLedgerEntry(incoming()) && isCreateTimestampsValid(incoming()) && (
+        isCafeAdmin(incoming().ownerUid) ||
+        (isCafeCashier(incoming().ownerUid) && incoming().partyType == 'customer' && incoming().entryType in ['invoice', 'return_credit'])
+      );
+      allow update: if false;
+      allow delete: if isValidId(entryId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /shifts/{shiftId} {
+      allow get: if isValidId(shiftId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(shiftId) && isValidShift(incoming()) && isCreateTimestampsValid(incoming()) && incoming().status == 'open' && (
+        isCafeAdmin(incoming().ownerUid) ||
+        (isCafeCashier(incoming().ownerUid) && 'staffId' in incoming() && incoming().staffId == request.auth.token.staffId)
+      );
+      allow update: if isValidId(shiftId) && isValidShift(incoming()) && isUpdateImmutableBase(incoming(), existing())
+        && (
+          isCafeAdmin(existing().ownerUid) ||
+          (isCafeCashier(existing().ownerUid) && existing().status == 'open' && (
+            incoming().status == 'open' ||
+            !('staffId' in existing()) ||
+            existing().staffId == '' ||
+            existing().staffId == request.auth.token.staffId
+          ))
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'cashEvents', 'expectedCash', 'countedCash', 'variance', 'status', 'closedAtText',
+          'closedBy', 'orderCount', 'voidedCount', 'grossSales', 'discountTotal', 'refundsTotal', 'netSales', 'cashSales', 'bkashSales', 'nagadSales', 'cardSales', 'creditSales',
+          'txVersion', 'updatedAt'
+        ]);
+      allow delete: if isValidId(shiftId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /inventory_items/{itemId} {
+      allow get: if isValidId(itemId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(itemId) && isValidInventoryItem(incoming()) && isCafeAdmin(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if isValidId(itemId) && isValidInventoryItem(incoming()) && isUpdateImmutableBase(incoming(), existing()) && (
+        (isCafeAdmin(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'unit', 'currentQty', 'minLevel', 'notes', 'updatedAt'])) ||
+        (isCafeCashier(existing().ownerUid) && incoming().diff(existing()).affectedKeys().hasOnly(['currentQty', 'updatedAt']))
+      );
+      allow delete: if isValidId(itemId) && isCafeAdmin(existing().ownerUid);
+    }
+
+    match /inventory_logs/{logId} {
+      allow get: if isValidId(logId) && isCafeMember(existing().ownerUid);
+      allow list: if isCafeMember(existing().ownerUid);
+      allow create: if isValidId(logId) && isValidInventoryLog(incoming()) && isCafeMember(incoming().ownerUid) && isCreateTimestampsValid(incoming());
+      allow update: if false;
+      allow delete: if isValidId(logId) && isCafeAdmin(existing().ownerUid);
+    }
+  }
+}
